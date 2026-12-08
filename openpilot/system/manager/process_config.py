@@ -164,7 +164,7 @@ procs = [
 
   # xnor: Wi-Fi roaming for long trips (WifiRoamEnabled, off by default): parked only, tries allow-listed open networks when the
   # link home is down, tests them over Tailscale, keeps good ones / blacklists bad ones. See selfdrive/wifi_roam/wifi_roam.py.
-  PythonProcess("wifi_roam", "openpilot.selfdrive.wifi_roam.wifi_roam", only_offroad),
+  PythonProcess("wifi_roam", "openpilot.selfdrive.wifi_roam.wifi_roam", always_run),
 
   # debug procs
   NativeProcess("bridge", "openpilot/cereal/messaging", ["./bridge"], notcar),

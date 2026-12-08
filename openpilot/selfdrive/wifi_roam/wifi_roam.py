@@ -2,7 +2,8 @@
 """xnor: Wi-Fi roaming for long trips - while PARKED and without a working link home, try open networks that match a user allow-list,
 test each one against home over Tailscale, keep the good ones and blacklist the bad ones (location aware).
 
-Safety: runs only offroad (manager gates it with only_offroad AND step() re-checks IsOffroad), does nothing while the existing link home
+Safety: acts only offroad (step() checks IsOffroad; the process runs always so it can save the last GPS fix
+while driving), does nothing while the existing link home
 works, never touches Wi-Fi profiles it did not create (ours are named 'roam-*'), and every failure just means "do nothing".
 Config: /data/wifi_roam/config.json, state: /data/wifi_roam/state.json, log: /data/wifi_roam/roam.log. Toggle: param WifiRoamEnabled."""
 import fnmatch
@@ -307,8 +308,15 @@ def main() -> None:
   roamer = Roamer(NmcliNet(), SysProbe(cfg), store, cfg,
                   offroad_fn=lambda: params.get_bool("IsOffroad") and params.get_bool("WifiRoamEnabled"),
                   location_fn=lambda: read_location(params, sm), log_fn=log)
+  last_save = -1e9
   while True:
     try:
+      # GPS only runs while driving, so remember the last fix then (read back when parked, see read_location)
+      if not params.get_bool("IsOffroad") and time.monotonic() - last_save >= 120:
+        loc = read_location(params, sm)
+        if loc is not None:
+          params.put("LastGPSPosition", json.dumps({"latitude": loc[0], "longitude": loc[1]}))
+          last_save = time.monotonic()
       roamer.step()
     except Exception as e:   # never crash-loop: log and carry on
       log(f"error: {e!r}")
