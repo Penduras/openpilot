@@ -183,3 +183,9 @@ def test_state_is_persisted(tmp_path):
   st.record(c, "good", "ok", HOME, 5.0, loss=0.0)
   assert json.load(open(tmp_path / "s.json"))["nets"][c.bssid]["status"] == "good"
   assert Store(str(tmp_path / "s.json")).is_good(c)
+
+
+def test_device_ssids_are_ignored(tmp_path):
+  r, net, clock = make([], {}, tmp_path, allow=("*",))
+  assert not r.allowed(Candidate("Chromecast8846.b,", "AA:AA:AA:AA:AA:AA", 30, False))
+  assert r.allowed(Candidate("WiFi4EU", "AA:AA:AA:AA:AA:AB", 30, False))

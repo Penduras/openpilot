@@ -15,12 +15,15 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 
+from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 
 ROAM_DIR = "/data/wifi_roam"
 PROFILE_PREFIX = "roam-"
 IFACE = "wlan0"
+# open access points of devices (Chromecast/printer/camera setup modes), never an internet hotspot
+IGNORE_SSID_PREFIXES = ("chromecast", "direct-", "hp-print", "dji-", "gopro")
 
 DEFAULT_CONFIG = {
   "home_ip": "",              # Tailscale address of the machine at home that answers ping (required)
@@ -203,7 +206,17 @@ def wall_clock() -> float:
   return datetime.now().timestamp()
 
 
-def read_location(params: Params):
+def read_location(params: Params, sm=None):
+  """Position as (lat, lon) or None. Live GPS fix first (nothing in this fork writes LastGPSPosition), saved param as fallback."""
+  if sm is not None:
+    try:
+      sm.update(0)
+      for svc in ("gpsLocationExternal", "gpsLocation"):
+        g = sm[svc]
+        if sm.seen[svc] and g.hasFix and (g.latitude or g.longitude):
+          return (float(g.latitude), float(g.longitude))
+    except Exception:
+      pass
   try:
     j = json.loads(params.get("LastGPSPosition") or "{}")
     return (float(j["latitude"]), float(j["longitude"]))
@@ -219,6 +232,8 @@ class Roamer:
     self.next_scan = 0.0
 
   def allowed(self, c: Candidate) -> bool:
+    if c.ssid.lower().startswith(IGNORE_SSID_PREFIXES):
+      return False
     return any(fnmatch.fnmatchcase(c.ssid, p) for p in self.cfg["allow"])
 
   def evaluate(self, c: Candidate) -> tuple[bool, str, dict]:
@@ -259,6 +274,7 @@ class Roamer:
       if not self.net.connect(c):
         self.store.record(c, "bad", "connect_failed", loc, wall)
         self.net.forget(c)
+        self.log(f"BAD {c.ssid} ({c.bssid}): connect_failed")
         continue
       good, reason, det = self.evaluate(c)
       if good:
@@ -285,11 +301,12 @@ def main() -> None:
     except OSError:
       pass
 
+  sm = messaging.SubMaster(["gpsLocationExternal", "gpsLocation"])
   cfg = load_config()
   store = Store(os.path.join(ROAM_DIR, "state.json"))
   roamer = Roamer(NmcliNet(), SysProbe(cfg), store, cfg,
                   offroad_fn=lambda: params.get_bool("IsOffroad") and params.get_bool("WifiRoamEnabled"),
-                  location_fn=lambda: read_location(params), log_fn=log)
+                  location_fn=lambda: read_location(params, sm), log_fn=log)
   while True:
     try:
       roamer.step()
