@@ -20,24 +20,12 @@ from openpilot.common.swaglog import cloudlog
 A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
-# xnor: upstream softened this to -0.5 (#39060), which is barely more than coasting on a Tesla and made a set-speed
-# drop (e.g. 80 -> 30) feel like no braking at all. This fork keeps the previous -1.2; gentle mode uses upstream's -0.5.
+# xnor: comma upstream uses -0.5, which on this Tesla is about coasting and makes a set-speed drop
+# (e.g. 80 -> 30) feel like no braking at all. This fork keeps -1.2.
 A_CRUISE_MIN = -1.2
-A_CRUISE_MIN_GENTLE = -0.5
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 ALLOW_THROTTLE_THRESHOLD = 0.4
 MIN_ALLOW_THROTTLE_SPEED = 2.5
-
-# xnor: gentle mode (winter / slippery roads), see the GentleMode param. Caps positive acceleration
-# at this fraction of the normal speed-dependent maximum and slows how quickly the cruise
-# acceleration may change. Braking is never limited by it.
-GENTLE_ACCEL_SCALE = 0.7
-GENTLE_JERK_SCALE = 0.7
-
-
-def gentle_accel_cap(v_ego):
-  return float(get_max_accel(v_ego)) * GENTLE_ACCEL_SCALE
-
 
 # Lookup table for turns
 _A_TOTAL_MAX_V = [1.7, 3.2]
@@ -81,7 +69,7 @@ def get_max_accel(v_ego):
 def get_coast_accel(pitch):
   return np.sin(pitch) * -5.65 - 0.3  # fitted from data using xx/projects/allow_throttle/compute_coast_accel.py
 
-def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, accel_coast, allow_throttle, gentle=False):
+def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, accel_coast, allow_throttle):
   max_accel = ACCEL_MAX if e2e else get_max_accel(v_ego)
 
   if not e2e:
@@ -94,8 +82,8 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
       coast_limit = np.interp(v_ego, [MIN_ALLOW_THROTTLE_SPEED, MIN_ALLOW_THROTTLE_SPEED*2], [max_accel, clipped_accel_coast])
       max_accel = min(max_accel, coast_limit)
 
-  target_accel = np.clip(v_cruise - v_ego, A_CRUISE_MIN_GENTLE if gentle else A_CRUISE_MIN, max_accel)
-  j_cruise = np.interp(v_ego, A_CRUISE_MAX_BP, J_CRUISE_VALS) * (GENTLE_JERK_SCALE if gentle else 1.0)
+  target_accel = np.clip(v_cruise - v_ego, A_CRUISE_MIN, max_accel)
+  j_cruise = np.interp(v_ego, A_CRUISE_MAX_BP, J_CRUISE_VALS)
   target_accel = float(np.clip(target_accel, a_cruise_prev - j_cruise * dt, a_cruise_prev + j_cruise * dt))
 
   return target_accel
@@ -118,8 +106,6 @@ class LongitudinalPlanner:
     self.params = Params()
     self.limit_offset_pct = 0
     self.offset_counter = 0
-    self.gentle = False
-    self.gentle_counter = 0
     # xnor: mapd folds speed-limit, map-curve, and vision-curve control into one
     # suggestedSpeed output, so any toggle enables reading it - mapd itself won't apply
     # a given calculation unless the matching setting was written to MapdSettings (see
@@ -168,11 +154,7 @@ class LongitudinalPlanner:
     # No change cost when user is controlling the speed, or when standstill
     prev_accel_constraint = not (reset_state or sm['carState'].standstill)
 
-    self.gentle_counter += 1
-    if self.gentle_counter % 20 == 1:
-      self.gentle = self.params.get_bool("GentleMode")
-
-    self.mpc.set_weights(prev_accel_constraint, personality=sm['selfdriveState'].personality, gentle=self.gentle)
+    self.mpc.set_weights(prev_accel_constraint, personality=sm['selfdriveState'].personality)
     self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
     self.mpc.update(sm['radarState'], personality=sm['selfdriveState'].personality)
 
@@ -222,7 +204,7 @@ class LongitudinalPlanner:
 
     self.a_cruise = get_cruise_accel(sm['selfdriveState'].experimentalMode, v_cruise, v_ego,
                                      self.a_cruise, steer_angle_without_offset, self.CP, self.dt,
-                                     accel_coast, self.allow_throttle, self.gentle)
+                                     accel_coast, self.allow_throttle)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
     output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, output_a_target_mpc, self.a_cruise)
@@ -234,8 +216,6 @@ class LongitudinalPlanner:
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
-    if self.gentle:
-      output_a_target = min(output_a_target, gentle_accel_cap(v_ego))
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
