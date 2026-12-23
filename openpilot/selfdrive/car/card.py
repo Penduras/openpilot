@@ -30,11 +30,6 @@ EventName = log.OnroadEvent.EventName
 carlog.addHandler(ForwardingHandler(cloudlog))
 
 
-def radar_data_valid(RD) -> bool:
-  # xnor: a blocked radar is not bad data (it just has no points), so radarState must stay valid for camera-only driving
-  return not any(v for k, v in RD.errors.to_dict().items() if k != 'radarBlocked')
-
-
 def obd_callback(params: Params) -> ObdCallback:
   def set_obd_multiplexing(obd_multiplexing: bool):
     if params.get_bool("ObdMultiplexingEnabled") != obd_multiplexing:
@@ -225,7 +220,7 @@ class Car:
 
     if RD is not None:
       tracks_msg = messaging.new_message('radarTracks')
-      tracks_msg.valid = radar_data_valid(RD)
+      tracks_msg.valid = not any(RD.errors.to_dict().values())
       tracks_msg.radarTracks = RD
       self.pm.send('radarTracks', tracks_msg)
 

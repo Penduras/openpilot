@@ -378,17 +378,12 @@ class SelfdriveD:
     if not REPLAY and self.rk.lagging:
       self.events.add(EventName.selfdrivedLagging)
     if self.CP.openpilotLongitudinalControl:
-      radar_errors = self.sm['radarState'].radarErrors.to_dict()
-      radar_blocked = radar_errors.pop('radarBlocked', False)
-      if radar_errors.get('canError'):
+      if self.sm['radarState'].radarErrors.canError:
         self.events.add(EventName.canError)
-      elif radar_errors.get('radarUnavailableTemporary'):
+      elif self.sm['radarState'].radarErrors.radarUnavailableTemporary:
         self.events.add(EventName.radarTempUnavailable)
-      elif any(radar_errors.values()):
+      elif any(self.sm['radarState'].radarErrors.to_dict().values()):
         self.events.add(EventName.radarFault)
-      elif radar_blocked:
-        # xnor: keep driving on the camera alone, with a standing warning
-        self.events.add(EventName.radarBlocked)
     if CS.canTimeout:
       self.events.add(EventName.canBusMissing)
     elif not CS.canValid:
